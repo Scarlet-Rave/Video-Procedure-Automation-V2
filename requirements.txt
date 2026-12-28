@@ -1,0 +1,6 @@
+streamlit
+python-docx
+python-pptx
+twelvelabs
+python-dotenv
+httpx
