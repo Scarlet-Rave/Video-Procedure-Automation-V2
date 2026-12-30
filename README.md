@@ -43,6 +43,7 @@ The screenshots use sample data instead of real AI results. This repository prov
 ## Important notes
 
 - Videos are sent to TwelveLabs for processing. Only use videos that you have permission to share.
+- Each video can be up to 200 MB and 1 hour long, with a resolution of at least 360p.
 - The AI may miss steps or describe them incorrectly. Review the result before you use it.
 - The steps cannot be edited in the application. Please edit them in the completed PowerPoint file.
 - This version is for testing only. It does not verify the security certificate (`verify=False`) when it connects to TwelveLabs.

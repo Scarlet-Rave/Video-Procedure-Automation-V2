@@ -2,7 +2,7 @@ import os
 import json
 import re
 import tempfile
-from time import sleep
+from time import monotonic, sleep
 from io import BytesIO
 from copy import deepcopy
 from math import ceil
@@ -11,7 +11,7 @@ import streamlit as st
 import httpx
 from dotenv import load_dotenv
 from twelvelabs import TwelveLabs
-from twelvelabs.indexes import IndexesCreateRequestModelsItem
+from twelvelabs.types import AnalyzePromptV2, VideoContext_AssetId
 from docx import Document
 from pptx import Presentation
 from pptx.util import Pt
@@ -56,12 +56,12 @@ col1, col2 = st.columns(2)
 with col1:
     st.markdown("### Concept 1")
     img1 = os.path.join(folder, "preview_concept_1.png")
-    if os.path.exists(img1): st.image(img1, use_container_width=True)
+    if os.path.exists(img1): st.image(img1, width='stretch')
     else: st.warning("preview_concept_1.png not found.")
 with col2:
     st.markdown("### Concept 2")
     img2 = os.path.join(folder, "preview_concept_2.png")
-    if os.path.exists(img2): st.image(img2, use_container_width=True)
+    if os.path.exists(img2): st.image(img2, width='stretch')
     else: st.warning("preview_concept_2.png not found.")
 
 # =========================
@@ -127,39 +127,41 @@ def update_progress(value, message=""):
 # =========================
 # 🔹 TwelveLabs Processing
 # =========================
-def create_index_if_needed(name="video-proc-index"):
-    update_progress(10, "Creating or fetching index...")
-    try:
-        index = client.indexes.create(
-            index_name=name,
-            models=[IndexesCreateRequestModelsItem(model_name="pegasus1.2", model_options=["visual","audio"])]
-        )
-        update_progress(20, "Index created")
-        return index.id
-    except Exception:
-        idxs = client.indexes.list()
-        for idx in idxs:
-            if getattr(idx, "index_name", "") == name:
-                update_progress(20, "Using existing index")
-                return idx.id
-        raise RuntimeError("Failed to create or fetch index")
+MODEL_NAME = "pegasus1.6"
 
-def upload_and_index(video_path, index_id):
-    update_progress(25, "Uploading and indexing video...")
+def upload_video(video_path):
+    update_progress(20, "Uploading video...")
     with open(video_path, "rb") as f:
-        task = client.tasks.create(index_id=index_id, video_file=f, request_options={"timeout":300})
-    task_id = task.id
-    update_progress(40, "Indexing video...")
-    task = client.tasks.wait_for_done(task_id=task_id)
-    if task.status != "ready":
-        raise RuntimeError("Indexing failed: " + str(task.status))
-    update_progress(60, "Indexing finished")
-    return task.video_id
+        asset = client.assets.create(
+            method="direct",
+            file=(os.path.basename(video_path), f),
+            request_options={"timeout_in_seconds": 300},
+        )
+
+    # TwelveLabs needs some time to prepare the video before it can be analysed.
+    update_progress(40, "Preparing video...")
+    deadline = monotonic() + 900
+    while asset.status != "ready":
+        if asset.status == "failed":
+            raise RuntimeError("TwelveLabs could not read this video. Please try another file.")
+        if monotonic() > deadline:
+            raise RuntimeError("TwelveLabs took too long to prepare the video. Please try again later.")
+        sleep(5)
+        asset = client.assets.retrieve(asset.id)
+    update_progress(60, "Video is ready")
+    return asset.id
+
+def analyze_video(asset_id, prompt):
+    return client.analyze(
+        model_name=MODEL_NAME,
+        video=VideoContext_AssetId(asset_id=asset_id),
+        prompt_v_2=AnalyzePromptV2(input_text=prompt),
+    )
 
 # =========================
 # 🔹 Bilingual Step Extraction
 # =========================
-def ask_for_steps_bilingual(video_id):
+def ask_for_steps_bilingual(asset_id):
     update_progress(70, "Extracting procedural steps...")
     prompt = """
 Extract the procedural steps from this video.
@@ -181,7 +183,7 @@ Return strict JSON only (no extra text). Format exactly as:
 
 Do not include tools or commentary.
 """
-    res = client.analyze(video_id=video_id, prompt=prompt)
+    res = analyze_video(asset_id, prompt)
     text = getattr(res, "data", None) or getattr(res, "output", None) or str(res)
 
     m = re.search(r'(\[.*\])', text, flags=re.DOTALL)
@@ -484,9 +486,8 @@ if uploaded_file and output_name_input:
             f.write(uploaded_file.getbuffer())
 
         try:
-            index_id = create_index_if_needed()
-            video_id = upload_and_index(video_path, index_id)
-            steps = ask_for_steps_bilingual(video_id)
+            asset_id = upload_video(video_path)
+            steps = ask_for_steps_bilingual(asset_id)
 
             docx_path = os.path.join(temp_dir, f"{output_name_input}.docx")
             write_docx_bilingual(steps, docx_path)
